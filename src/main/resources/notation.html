@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<script src="vexflow.js"></script>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #1e1e1e;
+  }
+  #container {
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="container"></div>
+<script>
+  const VF = Vex.Flow;
+  const container = document.getElementById('container');
+
+  // Each entry is one committed chord/note: { keys: ["c/5", "e/5"], letters: "C5+E5", holes: "4+5\"" }
+  let entries = [];
+
+  let STAVE_WIDTH = 80;
+  const LINE_HEIGHT = 150;
+
+  // Notes per line is derived from the actual viewport width (not a fixed count), so widening
+  // the spacing slider wraps sooner instead of pushing notes past the visible frame.
+  function notesPerLine() {
+    return Math.max(1, Math.floor((window.innerWidth - 40) / STAVE_WIDTH));
+  }
+
+  function render() {
+    container.innerHTML = '';
+    if (entries.length === 0) {
+      return;
+    }
+
+    const perLine = notesPerLine();
+    const lines = [];
+    for (let i = 0; i < entries.length; i += perLine) {
+      lines.push(entries.slice(i, i + perLine));
+    }
+    const widestLine = Math.max(...lines.map(line => line.length));
+    const totalWidth = widestLine * STAVE_WIDTH + 40;
+    const totalHeight = lines.length * LINE_HEIGHT + 20;
+
+    const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
+    renderer.resize(totalWidth, totalHeight);
+    const context = renderer.getContext();
+    context.setFillStyle('#e8e8e8');
+    context.setStrokeStyle('#e8e8e8');
+
+    lines.forEach((lineEntries, lineIndex) => {
+      const staveWidth = lineEntries.length * STAVE_WIDTH + 20;
+      const stave = new VF.Stave(10, lineIndex * LINE_HEIGHT + 10, staveWidth);
+      if (lineIndex === 0) {
+        stave.addClef('treble');
+      }
+      stave.setContext(context).draw();
+
+      const staveNotes = lineEntries.map(entry => {
+        const note = new VF.StaveNote({ keys: entry.keys, duration: 'q', clef: 'treble' });
+        note.setStyle({ fillStyle: '#39ff88', strokeStyle: '#39ff88' });
+
+        entry.keys.forEach((key, index) => {
+          if (key.includes('#')) {
+            note.addModifier(new VF.Accidental('#'), index);
+          }
+        });
+
+        const holeAnnotation = new VF.Annotation(entry.holes)
+          .setFont('Arial', 12)
+          .setVerticalJustification(VF.Annotation.VerticalJustify.TOP);
+        holeAnnotation.setStyle({ fillStyle: '#e8e8e8' });
+        note.addModifier(holeAnnotation, 0);
+
+        const letterAnnotation = new VF.Annotation(entry.letters)
+          .setFont('Arial', 12)
+          .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
+        letterAnnotation.setStyle({ fillStyle: '#e8e8e8' });
+        note.addModifier(letterAnnotation, 0);
+
+        return note;
+      });
+
+      const voice = new VF.Voice({ num_beats: lineEntries.length, beat_value: 4 }).setStrict(false);
+      voice.addTickables(staveNotes);
+      new VF.Formatter().joinVoices([voice]).format([voice], staveWidth - 40);
+      voice.draw(context, stave);
+    });
+
+    window.scrollTo(0, document.body.scrollHeight);
+  }
+
+  window.appendEntry = function (keysJson, letters, holes) {
+    entries.push({ keys: JSON.parse(keysJson), letters: letters, holes: holes });
+    render();
+  };
+
+  window.clearEntries = function () {
+    entries = [];
+    render();
+  };
+
+  window.setSpacing = function (width) {
+    STAVE_WIDTH = width;
+    render();
+  };
+
+  window.addEventListener('resize', render);
+</script>
+</body>
+</html>
