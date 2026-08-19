@@ -16,6 +16,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.Slider;
+import javafx.scene.control.ToggleButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -37,6 +38,7 @@ import netscape.javascript.JSObject;
 public final class NoteDisplayApp extends Application {
 
     private static final String CONTROL_STYLE = "-fx-background-color: #2e2e2e; -fx-text-fill: #e8e8e8;";
+    private static final String TOGGLE_SELECTED_STYLE = "-fx-background-color: #3f7fbf; -fx-text-fill: #ffffff;";
     // Shown in place of a hole number when no hole on the current harmonica matches a note.
     private static final String NO_HOLE_LABEL = "–";
 
@@ -64,11 +66,29 @@ public final class NoteDisplayApp extends Application {
         statusLabel.setManaged(false);
         statusLabel.setVisible(false);
 
+        // Music notation is always shown; these toggles only control the extra hole-number and
+        // letter-name annotations layered on top of each note.
+        ToggleButton holesToggle = new ToggleButton("Holes");
+        holesToggle.setSelected(true);
+        holesToggle.setStyle(TOGGLE_SELECTED_STYLE);
+        holesToggle.selectedProperty().addListener((obs, oldValue, selected) -> {
+            holesToggle.setStyle(selected ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
+            callJs(webEngine, "setShowHoles", selected);
+        });
+
+        ToggleButton lettersToggle = new ToggleButton("Notes");
+        lettersToggle.setSelected(true);
+        lettersToggle.setStyle(TOGGLE_SELECTED_STYLE);
+        lettersToggle.selectedProperty().addListener((obs, oldValue, selected) -> {
+            lettersToggle.setStyle(selected ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
+            callJs(webEngine, "setShowLetters", selected);
+        });
+
         Button settingsButton = new Button("⚙");
         settingsButton.setStyle(CONTROL_STYLE + "-fx-font-size: 16px;");
         settingsButton.setOnAction(event -> openSettingsPopup(settingsButton, webEngine));
 
-        HBox topBar = new HBox(settingsButton);
+        HBox topBar = new HBox(10, holesToggle, lettersToggle, settingsButton);
         topBar.setAlignment(Pos.CENTER_RIGHT);
         topBar.setPadding(new Insets(10));
         topBar.setStyle("-fx-background-color: #1e1e1e;");

@@ -25,6 +25,8 @@
 
   let STAVE_WIDTH = 80;
   const LINE_HEIGHT = 150;
+  let showHoles = true;
+  let showLetters = true;
 
   // Notes per line is derived from the actual viewport width (not a fixed count), so widening
   // the spacing slider wraps sooner instead of pushing notes past the visible frame.
@@ -71,17 +73,21 @@
           }
         });
 
-        const holeAnnotation = new VF.Annotation(entry.holes)
-          .setFont('Arial', 12)
-          .setVerticalJustification(VF.Annotation.VerticalJustify.TOP);
-        holeAnnotation.setStyle({ fillStyle: '#e8e8e8' });
-        note.addModifier(holeAnnotation, 0);
+        if (showHoles) {
+          const holeAnnotation = new VF.Annotation(entry.holes)
+            .setFont('Arial', 12)
+            .setVerticalJustification(VF.Annotation.VerticalJustify.TOP);
+          holeAnnotation.setStyle({ fillStyle: '#e8e8e8' });
+          note.addModifier(holeAnnotation, 0);
+        }
 
-        const letterAnnotation = new VF.Annotation(entry.letters)
-          .setFont('Arial', 12)
-          .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
-        letterAnnotation.setStyle({ fillStyle: '#e8e8e8' });
-        note.addModifier(letterAnnotation, 0);
+        if (showLetters) {
+          const letterAnnotation = new VF.Annotation(entry.letters)
+            .setFont('Arial', 12)
+            .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
+          letterAnnotation.setStyle({ fillStyle: '#e8e8e8' });
+          note.addModifier(letterAnnotation, 0);
+        }
 
         return note;
       });
@@ -107,6 +113,16 @@
 
   window.setSpacing = function (width) {
     STAVE_WIDTH = width;
+    render();
+  };
+
+  window.setShowHoles = function (show) {
+    showHoles = show;
+    render();
+  };
+
+  window.setShowLetters = function (show) {
+    showLetters = show;
     render();
   };
 
