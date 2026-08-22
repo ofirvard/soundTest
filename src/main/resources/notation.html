@@ -23,10 +23,26 @@
   // Each entry is one committed chord/note: { keys: ["c/5", "e/5"], letters: "C5+E5", holes: "4+5\"" }
   let entries = [];
 
+  // Entry indices (into `entries`) after which the next entry must start a new line, e.g. so an
+  // imported song's own line breaks are preserved on the staff instead of only auto-wrapping by
+  // viewport width.
+  let forcedBreaks = new Set();
+
   let STAVE_WIDTH = 80;
   const LINE_HEIGHT = 150;
+  // Room above each stave for the TOP-justified hole-number annotation: a note sitting high on
+  // the staff (e.g. E5, G5) needs its annotation to render even higher, so a small top offset
+  // (like the old value of 10) clips that text against the canvas edge.
+  const TOP_MARGIN = 40;
   let showHoles = true;
   let showLetters = true;
+
+  // Test mode: entries[0..testIndex) have been correctly played in order (matched color),
+  // entries[testIndex..] are still expected (dimmed).
+  let testMode = false;
+  let testIndex = 0;
+  const NOTE_COLOR = '#39ff88';
+  const PENDING_COLOR = '#5a5a5a';
 
   // Notes per line is derived from the actual viewport width (not a fixed count), so widening
   // the spacing slider wraps sooner instead of pushing notes past the visible frame.
@@ -42,12 +58,25 @@
 
     const perLine = notesPerLine();
     const lines = [];
-    for (let i = 0; i < entries.length; i += perLine) {
-      lines.push(entries.slice(i, i + perLine));
+    let current = [];
+    for (let i = 0; i < entries.length; i++) {
+      current.push(entries[i]);
+      if (forcedBreaks.has(i) || current.length >= perLine) {
+        lines.push(current);
+        current = [];
+      }
     }
+    if (current.length > 0) {
+      lines.push(current);
+    }
+    // Extra right-hand margin beyond the last note's stave position: annotation text (e.g. a
+    // multi-note chord label like "C5+E5") is centered on the notehead and can extend past it,
+    // so the canvas needs slack after the last note or that overflow gets clipped at the edge.
+    const ANNOTATION_MARGIN = 60;
+
     const widestLine = Math.max(...lines.map(line => line.length));
-    const totalWidth = widestLine * STAVE_WIDTH + 40;
-    const totalHeight = lines.length * LINE_HEIGHT + 20;
+    const totalWidth = widestLine * STAVE_WIDTH + 40 + ANNOTATION_MARGIN;
+    const totalHeight = lines.length * LINE_HEIGHT + TOP_MARGIN + 20;
 
     const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
     renderer.resize(totalWidth, totalHeight);
@@ -55,17 +84,18 @@
     context.setFillStyle('#e8e8e8');
     context.setStrokeStyle('#e8e8e8');
 
+    let globalIndex = 0;
     lines.forEach((lineEntries, lineIndex) => {
       const staveWidth = lineEntries.length * STAVE_WIDTH + 20;
-      const stave = new VF.Stave(10, lineIndex * LINE_HEIGHT + 10, staveWidth);
-      if (lineIndex === 0) {
-        stave.addClef('treble');
-      }
+      const stave = new VF.Stave(10, lineIndex * LINE_HEIGHT + TOP_MARGIN, staveWidth);
+      stave.addClef('treble');
       stave.setContext(context).draw();
 
       const staveNotes = lineEntries.map(entry => {
+        const idx = globalIndex++;
         const note = new VF.StaveNote({ keys: entry.keys, duration: 'q', clef: 'treble' });
-        note.setStyle({ fillStyle: '#39ff88', strokeStyle: '#39ff88' });
+        const color = testMode && idx >= testIndex ? PENDING_COLOR : NOTE_COLOR;
+        note.setStyle({ fillStyle: color, strokeStyle: color });
 
         entry.keys.forEach((key, index) => {
           if (key.includes('#')) {
@@ -101,14 +131,43 @@
     window.scrollTo(0, document.body.scrollHeight);
   }
 
-  window.appendEntry = function (keysJson, letters, holes) {
+  window.appendEntry = function (keysJson, letters, holes, endLine) {
     entries.push({ keys: JSON.parse(keysJson), letters: letters, holes: holes });
+    if (endLine) {
+      forcedBreaks.add(entries.length - 1);
+    }
     render();
   };
 
   window.clearEntries = function () {
     entries = [];
+    forcedBreaks = new Set();
+    testMode = false;
+    testIndex = 0;
     render();
+  };
+
+  window.startTest = function () {
+    testMode = true;
+    testIndex = 0;
+    render();
+  };
+
+  window.stopTest = function () {
+    testMode = false;
+    render();
+  };
+
+  // Called once per note/chord played while testing: advances progress only if it matches the
+  // next expected entry in order, so a wrong note is simply ignored rather than breaking the run.
+  window.testNote = function (letters) {
+    if (!testMode || testIndex >= entries.length) {
+      return;
+    }
+    if (entries[testIndex].letters === letters) {
+      testIndex++;
+      render();
+    }
   };
 
   window.setSpacing = function (width) {

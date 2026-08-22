@@ -69,6 +69,17 @@ final class Harmonica {
         return key;
     }
 
+    /** The un-bent hole matching the given number (e.g. 4 for blow 4, -4 for draw 4), or null if
+     * this harmonica has no such hole. */
+    HarmonicaHole byNumber(int number) {
+        for (HarmonicaHole hole : holes) {
+            if (hole.number() == number && hole.bend() == Bend.NONE) {
+                return hole;
+            }
+        }
+        return null;
+    }
+
     /** The hole whose frequency is closest to freqHz, or null if none is within tolerance. */
     HarmonicaHole closestHole(double freqHz) {
         HarmonicaHole closest = null;

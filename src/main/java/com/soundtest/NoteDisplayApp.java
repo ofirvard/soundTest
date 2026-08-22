@@ -1,7 +1,13 @@
 package com.soundtest;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -23,6 +29,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
+import javafx.stage.FileChooser;
 import javafx.stage.Popup;
 import javafx.stage.Stage;
 import javax.sound.sampled.LineUnavailableException;
@@ -41,6 +48,8 @@ public final class NoteDisplayApp extends Application {
     private static final String TOGGLE_SELECTED_STYLE = "-fx-background-color: #3f7fbf; -fx-text-fill: #ffffff;";
     // Shown in place of a hole number when no hole on the current harmonica matches a note.
     private static final String NO_HOLE_LABEL = "–";
+    // Positive is blow, negative is draw, matching standard harmonica tab notation.
+    private static final int[] DEMO_HOLES = {4, -4, 5, 6, 5, -4, 4};
 
     // Read by the capture thread, written only from the Key ComboBox listener on the FX thread.
     private volatile Harmonica harmonica = new Harmonica(HarmonicaKey.C);
@@ -51,6 +60,10 @@ public final class NoteDisplayApp extends Application {
 
     // Only touched from the FX thread (button handler and window-close handler).
     private TargetDataLine line;
+
+    // Whether the open line (if any) is a Test-mode listening session rather than a normal
+    // recording; only touched from the FX thread (button handlers).
+    private boolean testRunning;
 
     @Override
     public void start(Stage stage) {
@@ -103,11 +116,54 @@ public final class NoteDisplayApp extends Application {
                 recordButton.setDisable(false);
             }
         });
+        Button testButton = new Button("Test");
+        testButton.setStyle(CONTROL_STYLE);
+
         recordButton.setOnAction(event -> {
             if (line == null) {
                 startRecording(recordButton, webEngine, statusLabel);
+                testButton.setDisable(true);
             } else {
                 stopRecording(recordButton);
+                testButton.setDisable(false);
+            }
+        });
+
+        Button demoButton = new Button("Demo");
+        demoButton.setStyle(CONTROL_STYLE);
+        demoButton.setDisable(true);
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == Worker.State.SUCCEEDED) {
+                demoButton.setDisable(false);
+            }
+        });
+        demoButton.setOnAction(event -> playDemo(webEngine));
+
+        Button importButton = new Button("Import");
+        importButton.setStyle(CONTROL_STYLE);
+        importButton.setDisable(true);
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == Worker.State.SUCCEEDED) {
+                importButton.setDisable(false);
+            }
+        });
+        importButton.setOnAction(event -> importSong(stage, webEngine, statusLabel));
+
+        testButton.setDisable(true);
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == Worker.State.SUCCEEDED) {
+                testButton.setDisable(false);
+            }
+        });
+        testButton.setOnAction(event -> {
+            if (!testRunning) {
+                startTest(webEngine, statusLabel);
+                testButton.setText("Testing");
+                recordButton.setDisable(true);
+            } else {
+                stopTest(webEngine);
+                testButton.setText("Test");
+                recordButton.setDisable(false);
             }
         });
 
@@ -120,7 +176,7 @@ public final class NoteDisplayApp extends Application {
             statusLabel.setVisible(false);
         });
 
-        HBox bottomBar = new HBox(10, recordButton, clearButton);
+        HBox bottomBar = new HBox(10, recordButton, demoButton, importButton, testButton, clearButton);
         bottomBar.setAlignment(Pos.BOTTOM_RIGHT);
         bottomBar.setPadding(new Insets(10));
         bottomBar.setStyle("-fx-background-color: #1e1e1e;");
@@ -150,21 +206,59 @@ public final class NoteDisplayApp extends Application {
     }
 
     private void startRecording(Button recordButton, WebEngine webEngine, Label statusLabel) {
+        if (!openLine(statusLabel)) {
+            return;
+        }
+        // A prior Test run may still be highlighting progress on the displayed notes; a normal
+        // recording session appends fresh entries, so that highlighting no longer applies.
+        callJs(webEngine, "stopTest");
+        recordButton.setText("Stop");
+
+        NoteReader reader = new NoteReader(line);
+        Thread captureThread = new Thread(
+                () -> runCaptureLoop(reader, notes -> onNotesRecorded(notes, webEngine)), "audio-capture");
+        captureThread.setDaemon(true);
+        captureThread.start();
+    }
+
+    /**
+     * Compares played notes against the sequence already on the staff (from prior recording or
+     * the Demo button) instead of appending new ones: each note played, in order, that matches
+     * the next expected note in that sequence is highlighted on the staff to show progress.
+     */
+    private void startTest(WebEngine webEngine, Label statusLabel) {
+        if (!openLine(statusLabel)) {
+            return;
+        }
+        testRunning = true;
+        callJs(webEngine, "startTest");
+
+        NoteReader reader = new NoteReader(line);
+        Thread captureThread = new Thread(
+                () -> runCaptureLoop(reader, notes -> onNotesTested(notes, webEngine)), "audio-capture");
+        captureThread.setDaemon(true);
+        captureThread.start();
+    }
+
+    private void stopTest(WebEngine webEngine) {
+        line.stop();
+        line.close();
+        line = null;
+        testRunning = false;
+        callJs(webEngine, "stopTest");
+    }
+
+    private boolean openLine(Label statusLabel) {
         try {
             line = AudioCapture.open();
         } catch (LineUnavailableException e) {
             statusLabel.setText("No microphone available:\n" + e.getMessage());
             statusLabel.setManaged(true);
             statusLabel.setVisible(true);
-            return;
+            return false;
         }
         System.out.println("Using audio format: " + line.getFormat());
-        recordButton.setText("Stop");
-
-        NoteReader reader = new NoteReader(line);
-        Thread captureThread = new Thread(() -> runCaptureLoop(reader, webEngine), "audio-capture");
-        captureThread.setDaemon(true);
-        captureThread.start();
+        return true;
     }
 
     private void stopRecording(Button recordButton) {
@@ -172,6 +266,73 @@ public final class NoteDisplayApp extends Application {
         line.close();
         line = null;
         recordButton.setText("Start");
+    }
+
+    /** Appends the DEMO_HOLES sequence as a single staff line, translated to notes via the
+     * current harmonica's key, so the notation view can be exercised without a microphone. */
+    private void playDemo(WebEngine webEngine) {
+        playHoles(List.of(Arrays.stream(DEMO_HOLES).boxed().toList()), webEngine);
+    }
+
+    /**
+     * Opens a file chooser for a song file listing harmonica hole numbers (e.g. "4 -4 5 6 5 -4
+     * 4"), one staff line per text line, and replaces the current staff entries with that
+     * sequence translated to notes via the current harmonica's key.
+     */
+    private void importSong(Stage stage, WebEngine webEngine, Label statusLabel) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Import Song");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Text files", "*.txt"));
+        File file = chooser.showOpenDialog(stage);
+        if (file == null) {
+            return;
+        }
+
+        List<List<Integer>> lines = new ArrayList<>();
+        try {
+            for (String rawLine : Files.readString(file.toPath()).split("\\r?\\n")) {
+                List<Integer> holeNumbers = new ArrayList<>();
+                for (String token : rawLine.split("\\s+")) {
+                    if (token.isBlank()) {
+                        continue;
+                    }
+                    try {
+                        holeNumbers.add(Integer.parseInt(token));
+                    } catch (NumberFormatException e) {
+                        // Ignore tokens that aren't hole numbers.
+                    }
+                }
+                if (!holeNumbers.isEmpty()) {
+                    lines.add(holeNumbers);
+                }
+            }
+        } catch (IOException e) {
+            statusLabel.setText("Could not read song file:\n" + e.getMessage());
+            statusLabel.setManaged(true);
+            statusLabel.setVisible(true);
+            return;
+        }
+
+        callJs(webEngine, "clearEntries");
+        playHoles(lines, webEngine);
+    }
+
+    /** Appends each hole number as a staff entry, translated to a note via the current
+     * harmonica's key; hole numbers with no match on the current harmonica are skipped. Each
+     * inner list is rendered as its own staff line, matching the input song's line breaks. */
+    private void playHoles(List<List<Integer>> lines, WebEngine webEngine) {
+        Harmonica currentHarmonica = harmonica;
+        for (List<Integer> line : lines) {
+            for (int i = 0; i < line.size(); i++) {
+                HarmonicaHole hole = currentHarmonica.byNumber(line.get(i));
+                if (hole == null) {
+                    continue;
+                }
+                boolean endLine = i == line.size() - 1;
+                String keysJson = "[\"" + NoteUtils.toVexFlowKey(hole.noteName()) + "\"]";
+                callJs(webEngine, "appendEntry", keysJson, hole.noteName(), hole.holeString(), endLine);
+            }
+        }
     }
 
     private void openSettingsPopup(Node anchor, WebEngine webEngine) {
@@ -223,8 +384,8 @@ public final class NoteDisplayApp extends Application {
     }
 
     /**
-     * Renders one staff entry each time the sounding note(s) change to a new, non-silent
-     * combination — so a held note produces a single entry, not one per hop.
+     * Invokes onCommittedNotes each time the sounding note(s) change to a new, non-silent
+     * combination — so a held note fires once, not once per hop.
      *
      * <p>A raw per-hop FFT peak can be a one-off spectral blip (a stray overtone or noise bin
      * that briefly clears the magnitude threshold) rather than a real sounding note, so a note is
@@ -232,7 +393,7 @@ public final class NoteDisplayApp extends Application {
      * membership), not a whole-chord signature match, so one note settling a hop later than
      * another doesn't suppress either of them.
      */
-    private void runCaptureLoop(NoteReader reader, WebEngine webEngine) {
+    private void runCaptureLoop(NoteReader reader, Consumer<List<DetectedNote>> onCommittedNotes) {
         String committedSignature = "";
         List<DetectedNote> previousRaw = List.of();
 
@@ -252,21 +413,31 @@ public final class NoteDisplayApp extends Application {
             if (!signature.equals(committedSignature)) {
                 committedSignature = signature;
                 if (!signature.isEmpty()) {
-                    Harmonica currentHarmonica = harmonica;
-                    String keysJson = notes.stream()
-                            .map(note -> "\"" + NoteUtils.toVexFlowKey(note.name()) + "\"")
-                            .collect(Collectors.joining(",", "[", "]"));
-                    String letters = String.join("+", names);
-                    String holes = notes.stream()
-                            .map(note -> {
-                                HarmonicaHole hole = currentHarmonica.closestHole(note.frequencyHz());
-                                return hole != null ? hole.holeString() : NO_HOLE_LABEL;
-                            })
-                            .collect(Collectors.joining("+"));
-                    Platform.runLater(() -> callJs(webEngine, "appendEntry", keysJson, letters, holes));
+                    onCommittedNotes.accept(notes);
                 }
             }
         }
+    }
+
+    private void onNotesRecorded(List<DetectedNote> notes, WebEngine webEngine) {
+        Harmonica currentHarmonica = harmonica;
+        List<String> names = notes.stream().map(DetectedNote::name).toList();
+        String keysJson = notes.stream()
+                .map(note -> "\"" + NoteUtils.toVexFlowKey(note.name()) + "\"")
+                .collect(Collectors.joining(",", "[", "]"));
+        String letters = String.join("+", names);
+        String holes = notes.stream()
+                .map(note -> {
+                    HarmonicaHole hole = currentHarmonica.closestHole(note.frequencyHz());
+                    return hole != null ? hole.holeString() : NO_HOLE_LABEL;
+                })
+                .collect(Collectors.joining("+"));
+        Platform.runLater(() -> callJs(webEngine, "appendEntry", keysJson, letters, holes));
+    }
+
+    private void onNotesTested(List<DetectedNote> notes, WebEngine webEngine) {
+        String letters = notes.stream().map(DetectedNote::name).collect(Collectors.joining("+"));
+        Platform.runLater(() -> callJs(webEngine, "testNote", letters));
     }
 
     private static void callJs(WebEngine webEngine, String function, Object... args) {
