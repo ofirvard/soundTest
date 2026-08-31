@@ -16,3 +16,35 @@
 .combo-box-popup .list-cell:filled:selected {
     -fx-background-color: #444444;
 }
+
+.song-list {
+    -fx-background-color: #1e1e1e;
+    -fx-control-inner-background: #1e1e1e;
+    -fx-control-inner-background-alt: #242424;
+    -fx-border-color: #4a4a4a;
+}
+
+.song-list .list-cell {
+    -fx-text-fill: #e8e8e8;
+    -fx-background-color: transparent;
+}
+
+.song-list .list-cell:filled:hover,
+.song-list .list-cell:filled:selected {
+    -fx-background-color: #3f7fbf;
+}
+
+.song-list .placeholder .label {
+    -fx-text-fill: #888888;
+}
+
+.dark-split-pane {
+    -fx-background-color: #1e1e1e;
+    -fx-padding: 0;
+    -fx-box-border: transparent;
+}
+
+.dark-split-pane > .split-pane-divider {
+    -fx-background-color: #3a3a3a;
+    -fx-padding: 0 1 0 1;
+}

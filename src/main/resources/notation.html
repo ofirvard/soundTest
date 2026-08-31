@@ -29,11 +29,11 @@
   let forcedBreaks = new Set();
 
   let STAVE_WIDTH = 80;
-  const LINE_HEIGHT = 150;
-  // Room above each stave for the TOP-justified hole-number annotation: a note sitting high on
-  // the staff (e.g. E5, G5) needs its annotation to render even higher, so a small top offset
-  // (like the old value of 10) clips that text against the canvas edge.
-  const TOP_MARGIN = 40;
+  // Multiplier on VexFlow's default StaveNote glyph size (Tables.NOTATION_FONT_SCALE, below).
+  let NOTE_SCALE = 1;
+  // Shared font size (px) for both the hole-number and letter-name annotations.
+  let ANNOTATION_FONT_SIZE = 12;
+  const BASE_GLYPH_SCALE = 39;
   let showHoles = true;
   let showLetters = true;
 
@@ -58,8 +58,16 @@
 
     const perLine = notesPerLine();
     const lines = [];
+    // Parallel to `lines`: whether each line actually starts a new line in the source (the very
+    // first line, or one following an explicit line break from an imported song) rather than
+    // being a soft wrap caused by the stave running out of horizontal room. Only those lines get
+    // a clef, so narrowing the window and forcing a wrap doesn't sprout a clef mid-phrase.
+    const lineStartsNewFileLine = [];
     let current = [];
     for (let i = 0; i < entries.length; i++) {
+      if (current.length === 0) {
+        lineStartsNewFileLine.push(i === 0 || forcedBreaks.has(i - 1));
+      }
       current.push(entries[i]);
       if (forcedBreaks.has(i) || current.length >= perLine) {
         lines.push(current);
@@ -72,7 +80,16 @@
     // Extra right-hand margin beyond the last note's stave position: annotation text (e.g. a
     // multi-note chord label like "C5+E5") is centered on the notehead and can extend past it,
     // so the canvas needs slack after the last note or that overflow gets clipped at the edge.
-    const ANNOTATION_MARGIN = 60;
+    const ANNOTATION_MARGIN = 60 * (ANNOTATION_FONT_SIZE / 12);
+
+    // Vertical spacing between staff lines, and room above the first stave for the TOP-justified
+    // hole-number annotation: both grow with note size and annotation font size so bigger glyphs
+    // or text don't get clipped against the canvas edge or the next line. Floored at the base
+    // values (rather than scaling down too) because shrinking the note size only shrinks the
+    // notehead glyph, not the fixed-length stem above it, so going below the base spacing would
+    // make adjacent lines' annotations collide regardless of how small the notes get.
+    const LINE_HEIGHT = Math.max(150, 150 * NOTE_SCALE + (ANNOTATION_FONT_SIZE - 12) * 4);
+    const TOP_MARGIN = Math.max(40, 40 * NOTE_SCALE + (ANNOTATION_FONT_SIZE - 12) * 2);
 
     const widestLine = Math.max(...lines.map(line => line.length));
     const totalWidth = widestLine * STAVE_WIDTH + 40 + ANNOTATION_MARGIN;
@@ -88,12 +105,19 @@
     lines.forEach((lineEntries, lineIndex) => {
       const staveWidth = lineEntries.length * STAVE_WIDTH + 20;
       const stave = new VF.Stave(10, lineIndex * LINE_HEIGHT + TOP_MARGIN, staveWidth);
-      stave.addClef('treble');
+      if (lineStartsNewFileLine[lineIndex]) {
+        stave.addClef('treble');
+      }
       stave.setContext(context).draw();
 
       const staveNotes = lineEntries.map(entry => {
         const idx = globalIndex++;
-        const note = new VF.StaveNote({ keys: entry.keys, duration: 'q', clef: 'treble' });
+        const note = new VF.StaveNote({
+          keys: entry.keys,
+          duration: 'q',
+          clef: 'treble',
+          glyph_font_scale: BASE_GLYPH_SCALE * NOTE_SCALE,
+        });
         const color = testMode && idx >= testIndex ? PENDING_COLOR : NOTE_COLOR;
         note.setStyle({ fillStyle: color, strokeStyle: color });
 
@@ -105,7 +129,7 @@
 
         if (showHoles) {
           const holeAnnotation = new VF.Annotation(entry.holes)
-            .setFont('Arial', 12)
+            .setFont('Arial', ANNOTATION_FONT_SIZE)
             .setVerticalJustification(VF.Annotation.VerticalJustify.TOP);
           holeAnnotation.setStyle({ fillStyle: '#e8e8e8' });
           note.addModifier(holeAnnotation, 0);
@@ -113,7 +137,7 @@
 
         if (showLetters) {
           const letterAnnotation = new VF.Annotation(entry.letters)
-            .setFont('Arial', 12)
+            .setFont('Arial', ANNOTATION_FONT_SIZE)
             .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
           letterAnnotation.setStyle({ fillStyle: '#e8e8e8' });
           note.addModifier(letterAnnotation, 0);
@@ -172,6 +196,16 @@
 
   window.setSpacing = function (width) {
     STAVE_WIDTH = width;
+    render();
+  };
+
+  window.setNoteSize = function (scale) {
+    NOTE_SCALE = scale;
+    render();
+  };
+
+  window.setAnnotationSize = function (size) {
+    ANNOTATION_FONT_SIZE = size;
     render();
   };
 

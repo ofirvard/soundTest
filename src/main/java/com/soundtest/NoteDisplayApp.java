@@ -5,9 +5,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.prefs.Preferences;
 import java.util.stream.Collectors;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -21,14 +23,17 @@ import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
 import javafx.scene.control.Slider;
+import javafx.scene.control.SplitPane;
 import javafx.scene.control.ToggleButton;
-import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Popup;
 import javafx.stage.Stage;
@@ -51,12 +56,52 @@ public final class NoteDisplayApp extends Application {
     // Positive is blow, negative is draw, matching standard harmonica tab notation.
     private static final int[] DEMO_HOLES = {4, -4, 5, 6, 5, -4, 4};
 
+    private static final Preferences PREFS = Preferences.userNodeForPackage(NoteDisplayApp.class);
+    private static final String PREF_IMPORT_FOLDER = "importFolder";
+    private static final String PREF_KEY = "harmonicaKey";
+    private static final String PREF_SPACING = "noteSpacing";
+    private static final String PREF_NOTE_SCALE = "noteScale";
+    private static final String PREF_ANNOTATION_SIZE = "annotationSize";
+    private static final String PREF_SHOW_HOLES = "showHoles";
+    private static final String PREF_SHOW_LETTERS = "showLetters";
+    private static final String PREF_DIVIDER_POSITION = "dividerPosition";
+    private static final String PREF_WINDOW_WIDTH = "windowWidth";
+    private static final String PREF_WINDOW_HEIGHT = "windowHeight";
+
+    // Values a fresh install starts with, and what the settings popup's Default button resets to.
+    // Must match notation.html's own initial JS state.
+    private static final HarmonicaKey DEFAULT_HARMONICA_KEY = HarmonicaKey.C;
+    private static final int DEFAULT_SPACING = 80;
+    private static final double DEFAULT_NOTE_SCALE = 1.0;
+    private static final int DEFAULT_ANNOTATION_SIZE = 12;
+    private static final boolean DEFAULT_SHOW_HOLES = true;
+    private static final boolean DEFAULT_SHOW_LETTERS = true;
+    private static final double DEFAULT_DIVIDER_POSITION = 0.22;
+    private static final double DEFAULT_WINDOW_WIDTH = 800;
+    private static final double DEFAULT_WINDOW_HEIGHT = 440;
+
     // Read by the capture thread, written only from the Key ComboBox listener on the FX thread.
-    private volatile Harmonica harmonica = new Harmonica(HarmonicaKey.C);
+    // Persisted across runs via PREFS.
+    private volatile Harmonica harmonica =
+            new Harmonica(HarmonicaKey.valueOf(PREFS.get(PREF_KEY, DEFAULT_HARMONICA_KEY.name())));
 
     // Horizontal pixel width per staff note; only touched from the FX thread (spacing slider
-    // listener). Must match notation.html's initial STAVE_WIDTH.
-    private int noteSpacing = 80;
+    // listener). Must match notation.html's initial STAVE_WIDTH. Persisted across runs via PREFS.
+    private int noteSpacing = PREFS.getInt(PREF_SPACING, DEFAULT_SPACING);
+
+    // Multiplier on the default notehead/stem size; only touched from the FX thread (note size
+    // slider listener). Must match notation.html's initial NOTE_SCALE. Persisted across runs via
+    // PREFS.
+    private double noteScale = PREFS.getDouble(PREF_NOTE_SCALE, DEFAULT_NOTE_SCALE);
+
+    // Shared font size (px) for the hole-number and letter-name annotations; only touched from
+    // the FX thread (annotation size slider listener). Must match notation.html's initial
+    // ANNOTATION_FONT_SIZE. Persisted across runs via PREFS.
+    private int annotationSize = PREFS.getInt(PREF_ANNOTATION_SIZE, DEFAULT_ANNOTATION_SIZE);
+
+    // Default directory the Import file chooser opens to; null means let the platform pick its
+    // own default. Persisted across runs via PREFS so it only needs to be set once.
+    private String importFolder = PREFS.get(PREF_IMPORT_FOLDER, null);
 
     // Only touched from the FX thread (button handler and window-close handler).
     private TargetDataLine line;
@@ -72,6 +117,22 @@ public final class NoteDisplayApp extends Application {
         WebEngine webEngine = notationView.getEngine();
         webEngine.load(getClass().getResource("/notation.html").toExternalForm());
 
+        boolean showHoles = PREFS.getBoolean(PREF_SHOW_HOLES, DEFAULT_SHOW_HOLES);
+        boolean showLetters = PREFS.getBoolean(PREF_SHOW_LETTERS, DEFAULT_SHOW_LETTERS);
+
+        // notation.html always starts with its own built-in defaults, so persisted settings (from
+        // a prior run, or already changed above before the page finished loading) need pushing in
+        // once the page script is ready to receive them.
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == Worker.State.SUCCEEDED) {
+                callJs(webEngine, "setSpacing", noteSpacing);
+                callJs(webEngine, "setNoteSize", noteScale);
+                callJs(webEngine, "setAnnotationSize", annotationSize);
+                callJs(webEngine, "setShowHoles", showHoles);
+                callJs(webEngine, "setShowLetters", showLetters);
+            }
+        });
+
         Label statusLabel = new Label();
         statusLabel.setWrapText(true);
         statusLabel.setStyle("-fx-text-fill: #ff6b6b; -fx-font-size: 14px;");
@@ -82,24 +143,57 @@ public final class NoteDisplayApp extends Application {
         // Music notation is always shown; these toggles only control the extra hole-number and
         // letter-name annotations layered on top of each note.
         ToggleButton holesToggle = new ToggleButton("Holes");
-        holesToggle.setSelected(true);
-        holesToggle.setStyle(TOGGLE_SELECTED_STYLE);
+        holesToggle.setSelected(showHoles);
+        holesToggle.setStyle(showHoles ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
         holesToggle.selectedProperty().addListener((obs, oldValue, selected) -> {
             holesToggle.setStyle(selected ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
             callJs(webEngine, "setShowHoles", selected);
+            PREFS.putBoolean(PREF_SHOW_HOLES, selected);
         });
 
         ToggleButton lettersToggle = new ToggleButton("Notes");
-        lettersToggle.setSelected(true);
-        lettersToggle.setStyle(TOGGLE_SELECTED_STYLE);
+        lettersToggle.setSelected(showLetters);
+        lettersToggle.setStyle(showLetters ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
         lettersToggle.selectedProperty().addListener((obs, oldValue, selected) -> {
             lettersToggle.setStyle(selected ? TOGGLE_SELECTED_STYLE : CONTROL_STYLE);
             callJs(webEngine, "setShowLetters", selected);
+            PREFS.putBoolean(PREF_SHOW_LETTERS, selected);
         });
+
+        ListView<File> songListView = new ListView<>();
+        songListView.getStyleClass().add("song-list");
+        songListView.setPlaceholder(new Label("No folder set"));
+        songListView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(File file, boolean empty) {
+                super.updateItem(file, empty);
+                setText(empty || file == null ? null : file.getName());
+            }
+        });
+        // Loads on a single click (or arrow-key navigation) rather than requiring a double-click,
+        // so picking a song is a one-step action.
+        songListView
+                .getSelectionModel()
+                .selectedItemProperty()
+                .addListener((obs, oldValue, selected) -> {
+                    if (selected != null) {
+                        loadSongFile(selected, webEngine, statusLabel);
+                    }
+                });
+        refreshSongList(songListView);
+
+        Label songListLabel = new Label("Songs");
+        songListLabel.setStyle("-fx-text-fill: #e8e8e8; -fx-font-weight: bold;");
+        VBox leftBox = new VBox(6, songListLabel, songListView);
+        leftBox.setPrefWidth(220);
+        leftBox.setMinWidth(120);
+        leftBox.setStyle("-fx-background-color: #1e1e1e;");
+        VBox.setVgrow(songListView, Priority.ALWAYS);
 
         Button settingsButton = new Button("⚙");
         settingsButton.setStyle(CONTROL_STYLE + "-fx-font-size: 16px;");
-        settingsButton.setOnAction(event -> openSettingsPopup(settingsButton, webEngine));
+        settingsButton.setOnAction(
+                event -> openSettingsPopup(settingsButton, webEngine, () -> refreshSongList(songListView)));
 
         HBox topBar = new HBox(10, holesToggle, lettersToggle, settingsButton);
         topBar.setAlignment(Pos.CENTER_RIGHT);
@@ -184,18 +278,35 @@ public final class NoteDisplayApp extends Application {
         VBox centerBox = new VBox(statusLabel, notationView);
         VBox.setVgrow(notationView, Priority.ALWAYS);
 
-        BorderPane root = new BorderPane();
-        root.setTop(topBar);
-        root.setCenter(centerBox);
-        root.setBottom(bottomBar);
-        root.setStyle("-fx-background-color: #1e1e1e;");
+        // The song list occupies the full window height on the left; the top/bottom bars only
+        // span the remaining column to its right, rather than the whole window width.
+        VBox mainColumn = new VBox(topBar, centerBox, bottomBar);
+        VBox.setVgrow(centerBox, Priority.ALWAYS);
+        mainColumn.setMinWidth(300);
 
-        Scene scene = new Scene(root, 640, 440);
+        // A SplitPane (rather than a plain HBox) lets the divider between the song list and the
+        // rest of the app be dragged to resize the panel; its position is persisted via PREFS so
+        // the chosen width carries over to the next run.
+        SplitPane root = new SplitPane(leftBox, mainColumn);
+        root.setDividerPositions(PREFS.getDouble(PREF_DIVIDER_POSITION, DEFAULT_DIVIDER_POSITION));
+        root.getStyleClass().add("dark-split-pane");
+        root.getDividers()
+                .get(0)
+                .positionProperty()
+                .addListener((obs, oldValue, newValue) -> PREFS.putDouble(PREF_DIVIDER_POSITION, newValue.doubleValue()));
+
+        double windowWidth = PREFS.getDouble(PREF_WINDOW_WIDTH, DEFAULT_WINDOW_WIDTH);
+        double windowHeight = PREFS.getDouble(PREF_WINDOW_HEIGHT, DEFAULT_WINDOW_HEIGHT);
+        Scene scene = new Scene(root, windowWidth, windowHeight);
         scene.getStylesheets().add(getClass().getResource("/dark-theme.css").toExternalForm());
 
         stage.setTitle("SoundTest");
         stage.setScene(scene);
         stage.show();
+
+        // Persisted via PREFS so the window reopens at the same size next run.
+        stage.widthProperty().addListener((obs, oldValue, newValue) -> PREFS.putDouble(PREF_WINDOW_WIDTH, newValue.doubleValue()));
+        stage.heightProperty().addListener((obs, oldValue, newValue) -> PREFS.putDouble(PREF_WINDOW_HEIGHT, newValue.doubleValue()));
 
         stage.setOnCloseRequest(event -> {
             if (line != null) {
@@ -283,11 +394,23 @@ public final class NoteDisplayApp extends Application {
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Import Song");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Text files", "*.txt"));
+        if (importFolder != null) {
+            File initialDirectory = new File(importFolder);
+            if (initialDirectory.isDirectory()) {
+                chooser.setInitialDirectory(initialDirectory);
+            }
+        }
         File file = chooser.showOpenDialog(stage);
         if (file == null) {
             return;
         }
+        loadSongFile(file, webEngine, statusLabel);
+    }
 
+    /** Parses a song file listing harmonica hole numbers, one staff line per text line, and
+     * replaces the current staff entries with that sequence translated to notes via the current
+     * harmonica's key. Shared by the Import file chooser and the left-hand song list. */
+    private void loadSongFile(File file, WebEngine webEngine, Label statusLabel) {
         List<List<Integer>> lines = new ArrayList<>();
         try {
             for (String rawLine : Files.readString(file.toPath()).split("\\r?\\n")) {
@@ -317,6 +440,25 @@ public final class NoteDisplayApp extends Application {
         playHoles(lines, webEngine);
     }
 
+    /** Repopulates the left-hand song list with the .txt files in the current import folder
+     * (sorted by name), or leaves it empty (showing its placeholder) if no folder is set. */
+    private void refreshSongList(ListView<File> songListView) {
+        songListView.getItems().clear();
+        if (importFolder == null) {
+            return;
+        }
+        File dir = new File(importFolder);
+        if (!dir.isDirectory()) {
+            return;
+        }
+        File[] files = dir.listFiles((d, name) -> new File(d, name).isFile() && name.toLowerCase().endsWith(".txt"));
+        if (files == null) {
+            return;
+        }
+        Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        songListView.getItems().addAll(files);
+    }
+
     /** Appends each hole number as a staff entry, translated to a note via the current
      * harmonica's key; hole numbers with no match on the current harmonica are skipped. Each
      * inner list is rendered as its own staff line, matching the input song's line breaks. */
@@ -335,13 +477,16 @@ public final class NoteDisplayApp extends Application {
         }
     }
 
-    private void openSettingsPopup(Node anchor, WebEngine webEngine) {
+    private void openSettingsPopup(Node anchor, WebEngine webEngine, Runnable onFolderChanged) {
         Label keyLabel = new Label("Key:");
         keyLabel.setStyle("-fx-text-fill: #e8e8e8;");
         ComboBox<HarmonicaKey> keyCombo = new ComboBox<>(FXCollections.observableArrayList(HarmonicaKey.values()));
         keyCombo.setValue(harmonica.key());
         keyCombo.setStyle(CONTROL_STYLE);
-        keyCombo.setOnAction(event -> harmonica = new Harmonica(keyCombo.getValue()));
+        keyCombo.setOnAction(event -> {
+            harmonica = new Harmonica(keyCombo.getValue());
+            PREFS.put(PREF_KEY, keyCombo.getValue().name());
+        });
         HBox keyRow = new HBox(10, keyLabel, keyCombo);
         keyRow.setAlignment(Pos.CENTER_LEFT);
 
@@ -356,11 +501,95 @@ public final class NoteDisplayApp extends Application {
             noteSpacing = newValue.intValue();
             spacingValueLabel.setText(String.valueOf(noteSpacing));
             callJs(webEngine, "setSpacing", noteSpacing);
+            PREFS.putInt(PREF_SPACING, noteSpacing);
         });
         HBox spacingRow = new HBox(10, spacingLabel, spacingSlider, spacingValueLabel);
         spacingRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox content = new VBox(10, keyRow, spacingRow);
+        Label noteSizeLabel = new Label("Note size:");
+        noteSizeLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        Slider noteSizeSlider = new Slider(0.5, 2.0, noteScale);
+        noteSizeSlider.setPrefWidth(120);
+        Label noteSizeValueLabel = new Label(String.format("%.1fx", noteScale));
+        noteSizeValueLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        noteSizeValueLabel.setPrefWidth(32);
+        noteSizeSlider.valueProperty().addListener((obs, oldValue, newValue) -> {
+            noteScale = newValue.doubleValue();
+            noteSizeValueLabel.setText(String.format("%.1fx", noteScale));
+            callJs(webEngine, "setNoteSize", noteScale);
+            PREFS.putDouble(PREF_NOTE_SCALE, noteScale);
+        });
+        HBox noteSizeRow = new HBox(10, noteSizeLabel, noteSizeSlider, noteSizeValueLabel);
+        noteSizeRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label annotationSizeLabel = new Label("Holes/Notes size:");
+        annotationSizeLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        Slider annotationSizeSlider = new Slider(8, 24, annotationSize);
+        annotationSizeSlider.setPrefWidth(120);
+        Label annotationSizeValueLabel = new Label(String.valueOf(annotationSize));
+        annotationSizeValueLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        annotationSizeValueLabel.setPrefWidth(28);
+        annotationSizeSlider.valueProperty().addListener((obs, oldValue, newValue) -> {
+            annotationSize = newValue.intValue();
+            annotationSizeValueLabel.setText(String.valueOf(annotationSize));
+            callJs(webEngine, "setAnnotationSize", annotationSize);
+            PREFS.putInt(PREF_ANNOTATION_SIZE, annotationSize);
+        });
+        HBox annotationSizeRow = new HBox(10, annotationSizeLabel, annotationSizeSlider, annotationSizeValueLabel);
+        annotationSizeRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label importFolderLabel = new Label("Import folder:");
+        importFolderLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        Label importFolderValueLabel = new Label(importFolder == null ? "(default)" : importFolder);
+        importFolderValueLabel.setStyle("-fx-text-fill: #e8e8e8;");
+        importFolderValueLabel.setPrefWidth(120);
+        importFolderValueLabel.setMaxWidth(120);
+        Button browseButton = new Button("Browse…");
+        browseButton.setStyle(CONTROL_STYLE);
+        browseButton.setOnAction(event -> {
+            DirectoryChooser dirChooser = new DirectoryChooser();
+            dirChooser.setTitle("Default Import Folder");
+            if (importFolder != null) {
+                File initialDirectory = new File(importFolder);
+                if (initialDirectory.isDirectory()) {
+                    dirChooser.setInitialDirectory(initialDirectory);
+                }
+            }
+            File chosen = dirChooser.showDialog(anchor.getScene().getWindow());
+            if (chosen != null) {
+                importFolder = chosen.getAbsolutePath();
+                importFolderValueLabel.setText(importFolder);
+                PREFS.put(PREF_IMPORT_FOLDER, importFolder);
+                onFolderChanged.run();
+            }
+        });
+        HBox importFolderRow = new HBox(10, importFolderLabel, importFolderValueLabel, browseButton);
+        importFolderRow.setAlignment(Pos.CENTER_LEFT);
+
+        // Resets every option above to its out-of-the-box value; the slider listeners already
+        // handle updating their own label, pushing to JS, and persisting to PREFS, so this only
+        // needs to drive their values plus the two controls that aren't sliders.
+        Button defaultButton = new Button("Default");
+        defaultButton.setStyle(CONTROL_STYLE);
+        defaultButton.setOnAction(event -> {
+            keyCombo.setValue(DEFAULT_HARMONICA_KEY);
+            harmonica = new Harmonica(DEFAULT_HARMONICA_KEY);
+            PREFS.put(PREF_KEY, DEFAULT_HARMONICA_KEY.name());
+
+            spacingSlider.setValue(DEFAULT_SPACING);
+            noteSizeSlider.setValue(DEFAULT_NOTE_SCALE);
+            annotationSizeSlider.setValue(DEFAULT_ANNOTATION_SIZE);
+
+            importFolder = null;
+            importFolderValueLabel.setText("(default)");
+            PREFS.remove(PREF_IMPORT_FOLDER);
+            onFolderChanged.run();
+        });
+        HBox defaultRow = new HBox(defaultButton);
+        defaultRow.setAlignment(Pos.CENTER_RIGHT);
+
+        VBox content = new VBox(
+                10, keyRow, spacingRow, noteSizeRow, annotationSizeRow, importFolderRow, defaultRow);
         content.setPadding(new Insets(12));
         content.setStyle(
                 "-fx-background-color: #2e2e2e;"
