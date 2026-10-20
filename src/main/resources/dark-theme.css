@@ -38,6 +38,25 @@
     -fx-text-fill: #888888;
 }
 
+.song-edit-icon {
+    -fx-background-color: transparent;
+    -fx-text-fill: #888888;
+    -fx-cursor: hand;
+    -fx-padding: 0 6 0 6;
+    -fx-font-size: 20px;
+    -fx-border-width: 0;
+    -fx-focus-color: transparent;
+    -fx-faint-focus-color: transparent;
+}
+
+.song-edit-icon:hover {
+    -fx-text-fill: #ffffff;
+}
+
+.song-edit-icon:armed {
+    -fx-text-fill: #3f7fbf;
+}
+
 .dark-split-pane {
     -fx-background-color: #1e1e1e;
     -fx-padding: 0;

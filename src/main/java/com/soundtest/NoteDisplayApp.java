@@ -1,5 +1,6 @@
 package com.soundtest;
 
+import java.awt.Desktop;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -30,6 +31,7 @@ import javafx.scene.control.SplitPane;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
@@ -164,12 +166,39 @@ public final class NoteDisplayApp extends Application {
         songListView.getStyleClass().add("song-list");
         songListView.setPlaceholder(new Label("No folder set"));
         songListView.setCellFactory(lv -> new ListCell<>() {
+            private final Label nameLabel = new Label();
+            private final Region spacer = new Region();
+            // A small pencil icon per row (rather than one shared button) so editing a song
+            // doesn't require selecting it first. A Button (rather than a Label with a mouse
+            // handler) is used because it consumes the mouse-press itself, which stops it from
+            // also bubbling up into the ListView's own row-selection handling -- with a Label,
+            // the press still selected (and loaded) the row before the click handler ran.
+            private final Button editIcon = new Button("✎");
+            private final HBox rowBox = new HBox(6, nameLabel, spacer, editIcon);
+
+            {
+                HBox.setHgrow(spacer, Priority.ALWAYS);
+                rowBox.setAlignment(Pos.CENTER_LEFT);
+                // Right padding keeps the edit icon clear of the ListView's vertical scrollbar,
+                // which otherwise overlaps the last few pixels of each row when the list overflows.
+                rowBox.setPadding(new Insets(0, 8, 0, 0));
+                nameLabel.setStyle("-fx-text-fill: #e8e8e8; -fx-font-size: 14px;");
+                editIcon.getStyleClass().add("song-edit-icon");
+                editIcon.setOnAction(event -> editSongFile(getItem(), statusLabel));
+            }
+
             @Override
             protected void updateItem(File file, boolean empty) {
                 super.updateItem(file, empty);
-                setText(empty || file == null ? null : file.getName());
+                if (empty || file == null) {
+                    setGraphic(null);
+                } else {
+                    nameLabel.setText(file.getName());
+                    setGraphic(rowBox);
+                }
             }
         });
+
         // Loads on a single click (or arrow-key navigation) rather than requiring a double-click,
         // so picking a song is a one-step action.
         songListView
@@ -382,7 +411,7 @@ public final class NoteDisplayApp extends Application {
     /** Appends the DEMO_HOLES sequence as a single staff line, translated to notes via the
      * current harmonica's key, so the notation view can be exercised without a microphone. */
     private void playDemo(WebEngine webEngine) {
-        playHoles(List.of(Arrays.stream(DEMO_HOLES).boxed().toList()), webEngine);
+        playHoles(List.of(new SongLine(Arrays.stream(DEMO_HOLES).boxed().toList(), List.of())), webEngine);
     }
 
     /**
@@ -407,27 +436,36 @@ public final class NoteDisplayApp extends Application {
         loadSongFile(file, webEngine, statusLabel);
     }
 
+    /** One staff line's worth of hole numbers, with an optional lyric word aligned to each hole
+     * by index (empty if the file had no lyric line under this line's holes, or shorter than
+     * {@code holes} if the lyric line had fewer words than there are holes). */
+    private record SongLine(List<Integer> holes, List<String> words) {}
+
     /** Parses a song file listing harmonica hole numbers, one staff line per text line, and
      * replaces the current staff entries with that sequence translated to notes via the current
-     * harmonica's key. Shared by the Import file chooser and the left-hand song list. */
+     * harmonica's key. A pure-text line immediately following a hole-number line is treated as
+     * that line's lyrics, one word per hole by position (e.g. "7 -7 -6 6 -5" followed by "Fly me
+     * to the moon"); a hyphen inside a word splits it across consecutive holes instead (e.g.
+     * "a-mong" lands its two syllables on the next two holes). Shared by the Import file chooser
+     * and the left-hand song list. */
     private void loadSongFile(File file, WebEngine webEngine, Label statusLabel) {
-        List<List<Integer>> lines = new ArrayList<>();
+        List<SongLine> lines = new ArrayList<>();
         try {
-            for (String rawLine : Files.readString(file.toPath()).split("\\r?\\n")) {
-                List<Integer> holeNumbers = new ArrayList<>();
-                for (String token : rawLine.split("\\s+")) {
-                    if (token.isBlank()) {
-                        continue;
-                    }
-                    try {
-                        holeNumbers.add(Integer.parseInt(token));
-                    } catch (NumberFormatException e) {
-                        // Ignore tokens that aren't hole numbers.
+            String[] rawLines = Files.readString(file.toPath()).split("\\r?\\n");
+            for (int i = 0; i < rawLines.length; i++) {
+                List<Integer> holeNumbers = parseHoleLine(rawLines[i]);
+                if (holeNumbers.isEmpty()) {
+                    continue;
+                }
+                List<String> words = List.of();
+                if (i + 1 < rawLines.length) {
+                    String nextLine = rawLines[i + 1];
+                    if (!nextLine.isBlank() && parseHoleLine(nextLine).isEmpty()) {
+                        words = parseLyricLine(nextLine);
+                        i++;
                     }
                 }
-                if (!holeNumbers.isEmpty()) {
-                    lines.add(holeNumbers);
-                }
+                lines.add(new SongLine(holeNumbers, words));
             }
         } catch (IOException e) {
             statusLabel.setText("Could not read song file:\n" + e.getMessage());
@@ -438,6 +476,87 @@ public final class NoteDisplayApp extends Application {
 
         callJs(webEngine, "clearEntries");
         playHoles(lines, webEngine);
+    }
+
+    /** Parses a line as hole numbers only if every whitespace-separated token on it is an
+     * integer; returns an empty list for a blank line or a line containing any non-numeric token
+     * (e.g. a lyric line), so callers can tell hole lines and lyric lines apart. */
+    private List<Integer> parseHoleLine(String rawLine) {
+        List<Integer> holeNumbers = new ArrayList<>();
+        for (String token : rawLine.split("\\s+")) {
+            if (token.isBlank()) {
+                continue;
+            }
+            try {
+                holeNumbers.add(Integer.parseInt(token));
+            } catch (NumberFormatException e) {
+                return List.of();
+            }
+        }
+        return holeNumbers;
+    }
+
+    /** Splits a lyric line into one word-unit per note: whitespace-separated words, further split
+     * on any hyphen so a hyphenated word's syllables each land on their own note (e.g. "a-mong"
+     * becomes "a-", "-mong"). A hyphen is re-added between a word's own syllables (but not
+     * between separate words) so the UI shows they belong together. */
+    private List<String> parseLyricLine(String rawLine) {
+        List<String> words = new ArrayList<>();
+        for (String token : rawLine.trim().split("\\s+")) {
+            List<String> syllables = new ArrayList<>();
+            for (String part : token.split("-")) {
+                if (!part.isEmpty()) {
+                    syllables.add(part);
+                }
+            }
+            for (int i = 0; i < syllables.size(); i++) {
+                String prefix = i > 0 ? "-" : "";
+                String suffix = i < syllables.size() - 1 ? "-" : "";
+                words.add(prefix + syllables.get(i) + suffix);
+            }
+        }
+        return words;
+    }
+
+    /** Opens the given song file in the system's default text editor (or file-open handler, if
+     * no editor is registered for .txt), so lyrics/hole numbers can be tweaked outside the app.
+     * Runs the Desktop call on a background thread: on some platforms/configurations it blocks
+     * synchronously (e.g. waiting on a native launcher call), and doing that on the FX
+     * Application Thread would freeze the whole UI until it returns. */
+    private void editSongFile(File file, Label statusLabel) {
+        if (file == null) {
+            return;
+        }
+        if (!Desktop.isDesktopSupported()) {
+            showEditError(statusLabel, "No text editor available on this system.");
+            return;
+        }
+        Thread editThread = new Thread(
+                () -> {
+                    try {
+                        Desktop desktop = Desktop.getDesktop();
+                        if (desktop.isSupported(Desktop.Action.EDIT)) {
+                            desktop.edit(file);
+                        } else if (desktop.isSupported(Desktop.Action.OPEN)) {
+                            desktop.open(file);
+                        } else {
+                            Platform.runLater(
+                                    () -> showEditError(statusLabel, "No text editor available on this system."));
+                        }
+                    } catch (IOException | UnsupportedOperationException e) {
+                        Platform.runLater(
+                                () -> showEditError(statusLabel, "Could not open song file:\n" + e.getMessage()));
+                    }
+                },
+                "song-editor-launch");
+        editThread.setDaemon(true);
+        editThread.start();
+    }
+
+    private void showEditError(Label statusLabel, String message) {
+        statusLabel.setText(message);
+        statusLabel.setManaged(true);
+        statusLabel.setVisible(true);
     }
 
     /** Repopulates the left-hand song list with the .txt files in the current import folder
@@ -461,20 +580,69 @@ public final class NoteDisplayApp extends Application {
 
     /** Appends each hole number as a staff entry, translated to a note via the current
      * harmonica's key; hole numbers with no match on the current harmonica are skipped. Each
-     * inner list is rendered as its own staff line, matching the input song's line breaks. */
-    private void playHoles(List<List<Integer>> lines, WebEngine webEngine) {
+     * SongLine is rendered as its own staff line, matching the input song's line breaks, and any
+     * lyric word aligned to a hole is carried along so it renders under that note.
+     *
+     * <p>All entries are sent to JS in a single {@code appendEntries} call rather than one
+     * {@code appendEntry} call per note: each call re-renders the whole staff from scratch, so
+     * appending notes one at a time made loading a long song visibly slow (quadratic in the
+     * number of notes). The live microphone/test paths still append one note at a time via
+     * {@code appendEntry} since those need to render as each note is detected. */
+    private void playHoles(List<SongLine> lines, WebEngine webEngine) {
         Harmonica currentHarmonica = harmonica;
-        for (List<Integer> line : lines) {
-            for (int i = 0; i < line.size(); i++) {
-                HarmonicaHole hole = currentHarmonica.byNumber(line.get(i));
+        StringBuilder json = new StringBuilder("[");
+        boolean first = true;
+        for (SongLine line : lines) {
+            List<Integer> holes = line.holes();
+            List<String> words = line.words();
+            for (int i = 0; i < holes.size(); i++) {
+                HarmonicaHole hole = currentHarmonica.byNumber(holes.get(i));
                 if (hole == null) {
                     continue;
                 }
-                boolean endLine = i == line.size() - 1;
-                String keysJson = "[\"" + NoteUtils.toVexFlowKey(hole.noteName()) + "\"]";
-                callJs(webEngine, "appendEntry", keysJson, hole.noteName(), hole.holeString(), endLine);
+                boolean endLine = i == holes.size() - 1;
+                String word = i < words.size() ? words.get(i) : "";
+                if (!first) {
+                    json.append(',');
+                }
+                first = false;
+                json.append("{\"keys\":[\"")
+                        .append(jsonEscape(NoteUtils.toVexFlowKey(hole.noteName())))
+                        .append("\"],\"letters\":\"")
+                        .append(jsonEscape(hole.noteName()))
+                        .append("\",\"holes\":\"")
+                        .append(jsonEscape(hole.holeString()))
+                        .append("\",\"lyric\":\"")
+                        .append(jsonEscape(word))
+                        .append("\",\"endLine\":")
+                        .append(endLine)
+                        .append('}');
             }
         }
+        json.append(']');
+        callJs(webEngine, "appendEntries", json.toString());
+    }
+
+    /** Escapes a string for embedding as a JSON string literal (used to build the batch payload
+     * for {@code appendEntries}; hole strings in particular can contain a literal quote, e.g.
+     * {@code 4"} for draw notation). */
+    private static String jsonEscape(String value) {
+        StringBuilder escaped = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> escaped.append("\\\"");
+                case '\\' -> escaped.append("\\\\");
+                default -> {
+                    if (c < 0x20) {
+                        escaped.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        escaped.append(c);
+                    }
+                }
+            }
+        }
+        return escaped.toString();
     }
 
     private void openSettingsPopup(Node anchor, WebEngine webEngine, Runnable onFolderChanged) {

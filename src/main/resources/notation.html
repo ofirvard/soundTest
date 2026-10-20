@@ -20,7 +20,8 @@
   const VF = Vex.Flow;
   const container = document.getElementById('container');
 
-  // Each entry is one committed chord/note: { keys: ["c/5", "e/5"], letters: "C5+E5", holes: "4+5\"" }
+  // Each entry is one committed chord/note: { keys: ["c/5", "e/5"], letters: "C5+E5", holes: "4+5\"",
+  // lyric: "moon" }. lyric is the imported song's word under this note, if any.
   let entries = [];
 
   // Entry indices (into `entries`) after which the next entry must start a new line, e.g. so an
@@ -88,7 +89,12 @@
     // values (rather than scaling down too) because shrinking the note size only shrinks the
     // notehead glyph, not the fixed-length stem above it, so going below the base spacing would
     // make adjacent lines' annotations collide regardless of how small the notes get.
-    const LINE_HEIGHT = Math.max(150, 150 * NOTE_SCALE + (ANNOTATION_FONT_SIZE - 12) * 4);
+    // Lyric words render as a third annotation stacked below the letter names, so a line that has
+    // any needs extra headroom below it or it would collide with the next line's stave/clef.
+    const hasLyrics = entries.some(entry => entry.lyric);
+    const LINE_HEIGHT =
+      Math.max(150, 150 * NOTE_SCALE + (ANNOTATION_FONT_SIZE - 12) * 4) +
+      (hasLyrics ? ANNOTATION_FONT_SIZE + 10 : 0);
     const TOP_MARGIN = Math.max(40, 40 * NOTE_SCALE + (ANNOTATION_FONT_SIZE - 12) * 2);
 
     const widestLine = Math.max(...lines.map(line => line.length));
@@ -143,6 +149,16 @@
           note.addModifier(letterAnnotation, 0);
         }
 
+        // Always shown when present (independent of the Holes/Notes toggles), stacking below
+        // whichever of those annotations are visible.
+        if (entry.lyric) {
+          const lyricAnnotation = new VF.Annotation(entry.lyric)
+            .setFont('Arial', ANNOTATION_FONT_SIZE)
+            .setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM);
+          lyricAnnotation.setStyle({ fillStyle: '#e8e8e8' });
+          note.addModifier(lyricAnnotation, 0);
+        }
+
         return note;
       });
 
@@ -151,16 +167,37 @@
       new VF.Formatter().joinVoices([voice]).format([voice], staveWidth - 40);
       voice.draw(context, stave);
     });
-
-    window.scrollTo(0, document.body.scrollHeight);
   }
 
-  window.appendEntry = function (keysJson, letters, holes, endLine) {
-    entries.push({ keys: JSON.parse(keysJson), letters: letters, holes: holes });
+  function pushEntry(keys, letters, holes, lyric, endLine) {
+    entries.push({ keys: keys, letters: letters, holes: holes, lyric: lyric || '' });
     if (endLine) {
       forcedBreaks.add(entries.length - 1);
     }
+  }
+
+  // Scrolls to the bottom after each live note: while recording or testing, entries are appended
+  // one at a time and the newest one (which may be past the bottom of the viewport) is what the
+  // player needs to see.
+  window.appendEntry = function (keysJson, letters, holes, endLine, lyric) {
+    pushEntry(JSON.parse(keysJson), letters, holes, lyric, endLine);
     render();
+    window.scrollTo(0, document.body.scrollHeight);
+  };
+
+  // Bulk variant used when importing a song file: pushes every entry first and renders once at
+  // the end, instead of once per note. Rendering rebuilds the whole SVG from scratch each time,
+  // so calling appendEntry per note made loading a long song visibly slow (quadratic in the
+  // number of notes). The live microphone/test paths still use appendEntry one note at a time,
+  // since those need to render as each note is detected. Scrolls back to the top afterward, since
+  // a freshly loaded song should start at its first line, not wherever the last render left off.
+  window.appendEntries = function (entriesJson) {
+    const newEntries = JSON.parse(entriesJson);
+    for (const e of newEntries) {
+      pushEntry(e.keys, e.letters, e.holes, e.lyric, e.endLine);
+    }
+    render();
+    window.scrollTo(0, 0);
   };
 
   window.clearEntries = function () {
