@@ -1,10 +1,10 @@
 package com.soundtest;
 
+import com.soundtest.SongParser.SongLine;
 import java.awt.Desktop;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -244,8 +244,9 @@ public final class NoteDisplayApp extends Application {
 
         recordButton.setOnAction(event -> {
             if (line == null) {
-                startRecording(recordButton, webEngine, statusLabel);
-                testButton.setDisable(true);
+                if (startRecording(recordButton, webEngine, statusLabel)) {
+                    testButton.setDisable(true);
+                }
             } else {
                 stopRecording(recordButton);
                 testButton.setDisable(false);
@@ -280,9 +281,10 @@ public final class NoteDisplayApp extends Application {
         });
         testButton.setOnAction(event -> {
             if (!testRunning) {
-                startTest(webEngine, statusLabel);
-                testButton.setText("Testing");
-                recordButton.setDisable(true);
+                if (startTest(webEngine, statusLabel)) {
+                    testButton.setText("Testing");
+                    recordButton.setDisable(true);
+                }
             } else {
                 stopTest(webEngine);
                 testButton.setText("Test");
@@ -345,9 +347,10 @@ public final class NoteDisplayApp extends Application {
         });
     }
 
-    private void startRecording(Button recordButton, WebEngine webEngine, Label statusLabel) {
+    /** Returns false (leaving the UI untouched) if no microphone line could be opened. */
+    private boolean startRecording(Button recordButton, WebEngine webEngine, Label statusLabel) {
         if (!openLine(statusLabel)) {
-            return;
+            return false;
         }
         // A prior Test run may still be highlighting progress on the displayed notes; a normal
         // recording session appends fresh entries, so that highlighting no longer applies.
@@ -359,16 +362,18 @@ public final class NoteDisplayApp extends Application {
                 () -> runCaptureLoop(reader, notes -> onNotesRecorded(notes, webEngine)), "audio-capture");
         captureThread.setDaemon(true);
         captureThread.start();
+        return true;
     }
 
     /**
      * Compares played notes against the sequence already on the staff (from prior recording or
      * the Demo button) instead of appending new ones: each note played, in order, that matches
      * the next expected note in that sequence is highlighted on the staff to show progress.
+     * Returns false (leaving the UI untouched) if no microphone line could be opened.
      */
-    private void startTest(WebEngine webEngine, Label statusLabel) {
+    private boolean startTest(WebEngine webEngine, Label statusLabel) {
         if (!openLine(statusLabel)) {
-            return;
+            return false;
         }
         testRunning = true;
         callJs(webEngine, "startTest");
@@ -378,6 +383,7 @@ public final class NoteDisplayApp extends Application {
                 () -> runCaptureLoop(reader, notes -> onNotesTested(notes, webEngine)), "audio-capture");
         captureThread.setDaemon(true);
         captureThread.start();
+        return true;
     }
 
     private void stopTest(WebEngine webEngine) {
@@ -436,37 +442,13 @@ public final class NoteDisplayApp extends Application {
         loadSongFile(file, webEngine, statusLabel);
     }
 
-    /** One staff line's worth of hole numbers, with an optional lyric word aligned to each hole
-     * by index (empty if the file had no lyric line under this line's holes, or shorter than
-     * {@code holes} if the lyric line had fewer words than there are holes). */
-    private record SongLine(List<Integer> holes, List<String> words) {}
-
-    /** Parses a song file listing harmonica hole numbers, one staff line per text line, and
-     * replaces the current staff entries with that sequence translated to notes via the current
-     * harmonica's key. A pure-text line immediately following a hole-number line is treated as
-     * that line's lyrics, one word per hole by position (e.g. "7 -7 -6 6 -5" followed by "Fly me
-     * to the moon"); a hyphen inside a word splits it across consecutive holes instead (e.g.
-     * "a-mong" lands its two syllables on the next two holes). Shared by the Import file chooser
-     * and the left-hand song list. */
+    /** Parses a song file (see {@link SongParser} for the format) and replaces the current staff
+     * entries with that sequence translated to notes via the current harmonica's key. Shared by
+     * the Import file chooser and the left-hand song list. */
     private void loadSongFile(File file, WebEngine webEngine, Label statusLabel) {
-        List<SongLine> lines = new ArrayList<>();
+        List<SongLine> lines;
         try {
-            String[] rawLines = Files.readString(file.toPath()).split("\\r?\\n");
-            for (int i = 0; i < rawLines.length; i++) {
-                List<Integer> holeNumbers = parseHoleLine(rawLines[i]);
-                if (holeNumbers.isEmpty()) {
-                    continue;
-                }
-                List<String> words = List.of();
-                if (i + 1 < rawLines.length) {
-                    String nextLine = rawLines[i + 1];
-                    if (!nextLine.isBlank() && parseHoleLine(nextLine).isEmpty()) {
-                        words = parseLyricLine(nextLine);
-                        i++;
-                    }
-                }
-                lines.add(new SongLine(holeNumbers, words));
-            }
+            lines = SongParser.parse(Files.readString(file.toPath()));
         } catch (IOException e) {
             statusLabel.setText("Could not read song file:\n" + e.getMessage());
             statusLabel.setManaged(true);
@@ -476,46 +458,6 @@ public final class NoteDisplayApp extends Application {
 
         callJs(webEngine, "clearEntries");
         playHoles(lines, webEngine);
-    }
-
-    /** Parses a line as hole numbers only if every whitespace-separated token on it is an
-     * integer; returns an empty list for a blank line or a line containing any non-numeric token
-     * (e.g. a lyric line), so callers can tell hole lines and lyric lines apart. */
-    private List<Integer> parseHoleLine(String rawLine) {
-        List<Integer> holeNumbers = new ArrayList<>();
-        for (String token : rawLine.split("\\s+")) {
-            if (token.isBlank()) {
-                continue;
-            }
-            try {
-                holeNumbers.add(Integer.parseInt(token));
-            } catch (NumberFormatException e) {
-                return List.of();
-            }
-        }
-        return holeNumbers;
-    }
-
-    /** Splits a lyric line into one word-unit per note: whitespace-separated words, further split
-     * on any hyphen so a hyphenated word's syllables each land on their own note (e.g. "a-mong"
-     * becomes "a-", "-mong"). A hyphen is re-added between a word's own syllables (but not
-     * between separate words) so the UI shows they belong together. */
-    private List<String> parseLyricLine(String rawLine) {
-        List<String> words = new ArrayList<>();
-        for (String token : rawLine.trim().split("\\s+")) {
-            List<String> syllables = new ArrayList<>();
-            for (String part : token.split("-")) {
-                if (!part.isEmpty()) {
-                    syllables.add(part);
-                }
-            }
-            for (int i = 0; i < syllables.size(); i++) {
-                String prefix = i > 0 ? "-" : "";
-                String suffix = i < syllables.size() - 1 ? "-" : "";
-                words.add(prefix + syllables.get(i) + suffix);
-            }
-        }
-        return words;
     }
 
     /** Opens the given song file in the system's default text editor (or file-open handler, if

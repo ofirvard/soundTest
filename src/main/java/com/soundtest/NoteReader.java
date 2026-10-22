@@ -29,8 +29,10 @@ final class NoteReader {
     List<DetectedNote> readNext() {
         int bytesRead = 0;
         while (bytesRead < hopBytes.length) {
+            // A closed line typically returns 0 (not -1) forever, so also check isOpen() or this
+            // loop would spin at full CPU after Stop.
             int n = line.read(hopBytes, bytesRead, hopBytes.length - bytesRead);
-            if (n < 0) {
+            if (n < 0 || !line.isOpen()) {
                 return null;
             }
             bytesRead += n;

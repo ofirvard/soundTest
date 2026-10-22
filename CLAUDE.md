@@ -15,9 +15,14 @@ optionally with lyrics) and quiz the player by comparing what they play against 
 mvn compile
 mvn exec:java          # runs com.soundtest.Main
 mvn package             # produces target/soundtest.jar
+mvn test                # JUnit 5 tests in src/test/java
 ```
 
-There are no automated tests in this repo.
+Tests cover the non-UI logic: `PitchDetectorTest` feeds synthetic sine waves/chords (with
+overtones) straight into `PitchDetector.detect`, so it needs no microphone; `HarmonicaTest`,
+`NoteUtilsTest` and `SongParserTest` cover hole mapping, note conversion and song-file parsing.
+`NoteDisplayApp` (JavaFX/WebView) and `AudioCapture` have no tests. Keep new logic out of
+`NoteDisplayApp` where possible so it stays testable, as was done with `SongParser`.
 
 Always launch through `com.soundtest.Main`, not `NoteDisplayApp` directly — launching a
 `javafx.application.Application` subclass directly (plain `java` command, IDE run button) makes
@@ -58,9 +63,11 @@ specifies holes directly rather than frequencies).
 
 The staff notation itself is rendered by VexFlow running inside a JavaFX `WebView`
 (`src/main/resources/notation.html` + bundled `vexflow.js`), not by any Java drawing code. Java
-drives it entirely through `WebEngine.executeScript`, wrapped by the private `callJs(webEngine,
-function, args...)` helper in `NoteDisplayApp`, which JSON-encodes arguments itself (there's no JSON
-library dependency in this project — see `jsonEscape`). The JS side exposes `window.<fn>` entry
+drives it through the private `callJs(webEngine, function, args...)` helper in `NoteDisplayApp`,
+which grabs `window` as a `JSObject` and calls `window.call(function, args)` — arguments are passed
+as plain Java values, not script text. The one exception is the bulk `appendEntries` payload, which
+`playHoles` hand-builds as a JSON string (there's no JSON library dependency in this project — see
+`jsonEscape`) and the JS side `JSON.parse`s. The JS side exposes `window.<fn>` entry
 points (`appendEntry`, `appendEntries`, `clearEntries`, `startTest`, `stopTest`, `testNote`,
 `setSpacing`, `setNoteSize`, `setAnnotationSize`, `setShowHoles`, `setShowLetters`) that `NoteDisplayApp`
 calls; there is no JS→Java callback direction.
@@ -68,7 +75,10 @@ calls; there is no JS→Java callback direction.
 Key invariant: all WebEngine/JS calls must happen on the JavaFX Application Thread. Audio capture
 and note detection run on a background daemon thread (`runCaptureLoop`, started from `startRecording`/
 `startTest`) and must marshal back via `Platform.runLater` before calling `callJs` — see
-`onNotesRecorded`/`onNotesTested`. Likewise, anything that blocks on native OS calls (e.g.
+`onNotesRecorded`/`onNotesTested`. A capture thread is stopped by closing its `TargetDataLine`
+(`stopRecording`/`stopTest`); `NoteReader.readNext` then returns null, which ends `runCaptureLoop`.
+A closed line's `read` typically returns 0 rather than -1, so `readNext` must keep its
+`line.isOpen()` check or the thread spins forever. Likewise, anything that blocks on native OS calls (e.g.
 `java.awt.Desktop.edit`/`open`, used by the song list's edit icon) must run on its own background
 thread and never on the FX thread, since those calls can block synchronously underneath.
 
@@ -91,7 +101,8 @@ hole numbers (e.g. `4 -4 5 6 5 -4 4`, matching the `±N` tab notation also used 
 A line of plain text immediately following a hole-number line is treated as that line's lyrics, one
 word per hole by position; a hyphen inside a word splits it across consecutive holes (`a-mong` →
 one syllable per note) and the hyphen is kept in the UI so the split reads as one word. Parsing
-lives in `NoteDisplayApp.loadSongFile`/`parseHoleLine`/`parseLyricLine`.
+lives in `SongParser` (`parse`/`parseHoleLine`/`parseLyricLine`, producing `SongParser.SongLine`);
+`NoteDisplayApp.loadSongFile` only reads the file and hands the text to it.
 
 ### Settings persistence
 
