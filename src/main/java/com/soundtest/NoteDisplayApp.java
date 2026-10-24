@@ -108,7 +108,7 @@ public final class NoteDisplayApp extends Application {
     // Only touched from the FX thread (button handler and window-close handler).
     private TargetDataLine line;
 
-    // Whether the open line (if any) is a Test-mode listening session rather than a normal
+    // Whether the open line (if any) is a Practice-mode listening session rather than a normal
     // recording; only touched from the FX thread (button handlers).
     private boolean testRunning;
 
@@ -229,7 +229,7 @@ public final class NoteDisplayApp extends Application {
         topBar.setPadding(new Insets(10));
         topBar.setStyle("-fx-background-color: #1e1e1e;");
 
-        Button recordButton = new Button("Start");
+        Button recordButton = new Button("Record");
         recordButton.setStyle(CONTROL_STYLE);
         // Disabled until the notation page finishes loading, so a click can't race appendEntry
         // calls against VexFlow's page script not being parsed yet.
@@ -239,7 +239,7 @@ public final class NoteDisplayApp extends Application {
                 recordButton.setDisable(false);
             }
         });
-        Button testButton = new Button("Test");
+        Button testButton = new Button("Practice");
         testButton.setStyle(CONTROL_STYLE);
 
         recordButton.setOnAction(event -> {
@@ -282,12 +282,12 @@ public final class NoteDisplayApp extends Application {
         testButton.setOnAction(event -> {
             if (!testRunning) {
                 if (startTest(webEngine, statusLabel)) {
-                    testButton.setText("Testing");
+                    testButton.setText("Practicing");
                     recordButton.setDisable(true);
                 }
             } else {
                 stopTest(webEngine);
-                testButton.setText("Test");
+                testButton.setText("Practice");
                 recordButton.setDisable(false);
             }
         });
@@ -352,7 +352,7 @@ public final class NoteDisplayApp extends Application {
         if (!openLine(statusLabel)) {
             return false;
         }
-        // A prior Test run may still be highlighting progress on the displayed notes; a normal
+        // A prior Practice run may still be highlighting progress on the displayed notes; a normal
         // recording session appends fresh entries, so that highlighting no longer applies.
         callJs(webEngine, "stopTest");
         recordButton.setText("Stop");
@@ -411,7 +411,7 @@ public final class NoteDisplayApp extends Application {
         line.stop();
         line.close();
         line = null;
-        recordButton.setText("Start");
+        recordButton.setText("Record");
     }
 
     /** Appends the DEMO_HOLES sequence as a single staff line, translated to notes via the
