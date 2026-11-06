@@ -24,9 +24,27 @@ final class AudioCapture {
             throw new LineUnavailableException("No microphone line available in any common format.");
         }
         DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
-        TargetDataLine line = (TargetDataLine) AudioSystem.getLine(info);
-        line.open(format);
-        line.start();
+        TargetDataLine line;
+        try {
+            line = (TargetDataLine) AudioSystem.getLine(info);
+            line.open(format);
+        } catch (LineUnavailableException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // getLine()/open() can also fail with an unchecked IllegalArgumentException or
+            // SecurityException (e.g. a line matching `format` can't actually be instantiated, or
+            // the JVM lacks audio permission) rather than the documented checked exception.
+            throw new LineUnavailableException("Could not open microphone line: " + e.getMessage());
+        }
+        try {
+            line.start();
+        } catch (RuntimeException e) {
+            // The line was successfully opened above but failed to start (e.g. grabbed by
+            // another process in between) -- close it so it isn't leaked, since the caller only
+            // ever sees the exception, never the half-opened line, to clean up itself.
+            line.close();
+            throw new LineUnavailableException("Could not start microphone line: " + e.getMessage());
+        }
         return line;
     }
 

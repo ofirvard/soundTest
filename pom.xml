@@ -54,6 +54,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.1</version>
         <configuration>
           <archive>
             <manifest>
@@ -61,6 +62,14 @@
             </manifest>
           </archive>
         </configuration>
+      </plugin>
+      <plugin>
+        <!-- The default Surefire version resolved without this (2.12.4) predates JUnit 5 support
+             and silently reports "Tests run: 0" for every *Test class in src/test: it never
+             actually executes them, so `mvn test` looked green without running anything. -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
       </plugin>
     </plugins>
   </build>

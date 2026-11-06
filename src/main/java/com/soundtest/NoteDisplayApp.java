@@ -125,14 +125,12 @@ public final class NoteDisplayApp extends Application {
         // notation.html always starts with its own built-in defaults, so persisted settings (from
         // a prior run, or already changed above before the page finished loading) need pushing in
         // once the page script is ready to receive them.
-        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
-            if (newState == Worker.State.SUCCEEDED) {
-                callJs(webEngine, "setSpacing", noteSpacing);
-                callJs(webEngine, "setNoteSize", noteScale);
-                callJs(webEngine, "setAnnotationSize", annotationSize);
-                callJs(webEngine, "setShowHoles", showHoles);
-                callJs(webEngine, "setShowLetters", showLetters);
-            }
+        onPageReady(webEngine, () -> {
+            callJs(webEngine, "setSpacing", noteSpacing);
+            callJs(webEngine, "setNoteSize", noteScale);
+            callJs(webEngine, "setAnnotationSize", annotationSize);
+            callJs(webEngine, "setShowHoles", showHoles);
+            callJs(webEngine, "setShowLetters", showLetters);
         });
 
         Label statusLabel = new Label();
@@ -229,22 +227,19 @@ public final class NoteDisplayApp extends Application {
         topBar.setPadding(new Insets(10));
         topBar.setStyle("-fx-background-color: #1e1e1e;");
 
+        // All four buttons below start disabled until the notation page finishes loading (one
+        // shared onPageReady call further down enables them together), so a click can't race
+        // appendEntry calls against VexFlow's page script not being parsed yet.
         Button recordButton = new Button("Record");
         recordButton.setStyle(CONTROL_STYLE);
-        // Disabled until the notation page finishes loading, so a click can't race appendEntry
-        // calls against VexFlow's page script not being parsed yet.
         recordButton.setDisable(true);
-        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
-            if (newState == Worker.State.SUCCEEDED) {
-                recordButton.setDisable(false);
-            }
-        });
         Button testButton = new Button("Practice");
         testButton.setStyle(CONTROL_STYLE);
+        testButton.setDisable(true);
 
         recordButton.setOnAction(event -> {
             if (line == null) {
-                if (startRecording(recordButton, webEngine, statusLabel)) {
+                if (startRecording(recordButton, testButton, webEngine, statusLabel)) {
                     testButton.setDisable(true);
                 }
             } else {
@@ -256,32 +251,16 @@ public final class NoteDisplayApp extends Application {
         Button demoButton = new Button("Demo");
         demoButton.setStyle(CONTROL_STYLE);
         demoButton.setDisable(true);
-        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
-            if (newState == Worker.State.SUCCEEDED) {
-                demoButton.setDisable(false);
-            }
-        });
         demoButton.setOnAction(event -> playDemo(webEngine));
 
         Button importButton = new Button("Import");
         importButton.setStyle(CONTROL_STYLE);
         importButton.setDisable(true);
-        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
-            if (newState == Worker.State.SUCCEEDED) {
-                importButton.setDisable(false);
-            }
-        });
         importButton.setOnAction(event -> importSong(stage, webEngine, statusLabel));
 
-        testButton.setDisable(true);
-        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
-            if (newState == Worker.State.SUCCEEDED) {
-                testButton.setDisable(false);
-            }
-        });
         testButton.setOnAction(event -> {
             if (!testRunning) {
-                if (startTest(webEngine, statusLabel)) {
+                if (startTest(testButton, recordButton, webEngine, statusLabel)) {
                     testButton.setText("Practicing");
                     recordButton.setDisable(true);
                 }
@@ -291,6 +270,13 @@ public final class NoteDisplayApp extends Application {
                 recordButton.setDisable(false);
             }
         });
+
+        onPageReady(
+                webEngine,
+                () -> recordButton.setDisable(false),
+                () -> demoButton.setDisable(false),
+                () -> importButton.setDisable(false),
+                () -> testButton.setDisable(false));
 
         Button clearButton = new Button("Clear");
         clearButton.setStyle(CONTROL_STYLE);
@@ -343,12 +329,34 @@ public final class NoteDisplayApp extends Application {
             if (line != null) {
                 line.stop();
                 line.close();
+                line = null;
+            }
+            testRunning = false;
+        });
+    }
+
+    /** Runs the given actions once the notation page finishes loading (or immediately, if it
+     * already has) -- several controls stay disabled until VexFlow's page script is ready to
+     * receive calls. Shared so each such control doesn't need its own copy of the same
+     * SUCCEEDED-state listener. */
+    private static void onPageReady(WebEngine webEngine, Runnable... actions) {
+        if (webEngine.getLoadWorker().getState() == Worker.State.SUCCEEDED) {
+            for (Runnable action : actions) {
+                action.run();
+            }
+            return;
+        }
+        webEngine.getLoadWorker().stateProperty().addListener((obs, oldState, newState) -> {
+            if (newState == Worker.State.SUCCEEDED) {
+                for (Runnable action : actions) {
+                    action.run();
+                }
             }
         });
     }
 
     /** Returns false (leaving the UI untouched) if no microphone line could be opened. */
-    private boolean startRecording(Button recordButton, WebEngine webEngine, Label statusLabel) {
+    private boolean startRecording(Button recordButton, Button testButton, WebEngine webEngine, Label statusLabel) {
         if (!openLine(statusLabel)) {
             return false;
         }
@@ -359,7 +367,12 @@ public final class NoteDisplayApp extends Application {
 
         NoteReader reader = new NoteReader(line);
         Thread captureThread = new Thread(
-                () -> runCaptureLoop(reader, notes -> onNotesRecorded(notes, webEngine)), "audio-capture");
+                () -> runCaptureLoop(
+                        reader,
+                        notes -> onNotesRecorded(notes, webEngine),
+                        e -> Platform.runLater(
+                                () -> handleCaptureFailure(e, recordButton, testButton, statusLabel))),
+                "audio-capture");
         captureThread.setDaemon(true);
         captureThread.start();
         return true;
@@ -371,7 +384,7 @@ public final class NoteDisplayApp extends Application {
      * the next expected note in that sequence is highlighted on the staff to show progress.
      * Returns false (leaving the UI untouched) if no microphone line could be opened.
      */
-    private boolean startTest(WebEngine webEngine, Label statusLabel) {
+    private boolean startTest(Button testButton, Button recordButton, WebEngine webEngine, Label statusLabel) {
         if (!openLine(statusLabel)) {
             return false;
         }
@@ -380,10 +393,41 @@ public final class NoteDisplayApp extends Application {
 
         NoteReader reader = new NoteReader(line);
         Thread captureThread = new Thread(
-                () -> runCaptureLoop(reader, notes -> onNotesTested(notes, webEngine)), "audio-capture");
+                () -> runCaptureLoop(
+                        reader,
+                        notes -> onNotesTested(notes, webEngine),
+                        e -> Platform.runLater(
+                                () -> handleCaptureFailure(e, recordButton, testButton, statusLabel))),
+                "audio-capture");
         captureThread.setDaemon(true);
         captureThread.start();
         return true;
+    }
+
+    /** Shared cleanup when the background capture thread dies from an unexpected exception
+     * (rather than the normal line-closed path handled by stopRecording/stopTest): closes the
+     * line if it's still open, resets both buttons back to their idle state, and surfaces the
+     * error, so a failure doesn't just leave the UI stuck showing "Stop"/"Practicing" forever
+     * with no further notes ever being captured. */
+    private void handleCaptureFailure(Exception e, Button recordButton, Button testButton, Label statusLabel) {
+        e.printStackTrace();
+        if (line != null) {
+            try {
+                line.close();
+            } catch (RuntimeException ignored) {
+                // The line is already in a bad state from whatever caused the failure itself;
+                // there's nothing more useful to do with it than drop it below.
+            }
+            line = null;
+        }
+        testRunning = false;
+        recordButton.setText("Record");
+        recordButton.setDisable(false);
+        testButton.setText("Practice");
+        testButton.setDisable(false);
+        statusLabel.setText("Audio capture stopped unexpectedly:\n" + e.getMessage());
+        statusLabel.setManaged(true);
+        statusLabel.setVisible(true);
     }
 
     private void stopTest(WebEngine webEngine) {
@@ -731,13 +775,25 @@ public final class NoteDisplayApp extends Application {
      * only trusted once it appears in two consecutive hops. This is a per-note check (via name
      * membership), not a whole-chord signature match, so one note settling a hop later than
      * another doesn't suppress either of them.
+     *
+     * <p>Any exception from reader.readNext() (which also runs the FFT/peak-picking logic) is
+     * reported to onError instead of propagating, since an uncaught exception here would
+     * otherwise just silently kill this daemon thread with no UI feedback -- the Record/Practice
+     * button would be left showing "Stop"/"Practicing" with no further notes ever captured.
      */
-    private void runCaptureLoop(NoteReader reader, Consumer<List<DetectedNote>> onCommittedNotes) {
+    private void runCaptureLoop(
+            NoteReader reader, Consumer<List<DetectedNote>> onCommittedNotes, Consumer<Exception> onError) {
         String committedSignature = "";
         List<DetectedNote> previousRaw = List.of();
 
         while (true) {
-            List<DetectedNote> rawNotes = reader.readNext();
+            List<DetectedNote> rawNotes;
+            try {
+                rawNotes = reader.readNext();
+            } catch (Exception e) {
+                onError.accept(e);
+                return;
+            }
             if (rawNotes == null) {
                 return;
             }
@@ -762,7 +818,7 @@ public final class NoteDisplayApp extends Application {
         Harmonica currentHarmonica = harmonica;
         List<String> names = notes.stream().map(DetectedNote::name).toList();
         String keysJson = notes.stream()
-                .map(note -> "\"" + NoteUtils.toVexFlowKey(note.name()) + "\"")
+                .map(note -> "\"" + jsonEscape(NoteUtils.toVexFlowKey(note.name())) + "\"")
                 .collect(Collectors.joining(",", "[", "]"));
         String letters = String.join("+", names);
         String holes = notes.stream()
@@ -780,8 +836,15 @@ public final class NoteDisplayApp extends Application {
     }
 
     private static void callJs(WebEngine webEngine, String function, Object... args) {
-        JSObject window = (JSObject) webEngine.executeScript("window");
-        window.call(function, args);
+        try {
+            JSObject window = (JSObject) webEngine.executeScript("window");
+            window.call(function, args);
+        } catch (RuntimeException e) {
+            // The WebEngine can already be torn down by the time this runs (e.g. a capture-thread
+            // callback that was in flight via Platform.runLater when the window was closed); there
+            // is nothing useful to recover, so just drop the call instead of crashing the caller.
+            System.err.println("Ignoring JS call '" + function + "' after WebEngine became unavailable: " + e);
+        }
     }
 
     public static void main(String[] args) {
